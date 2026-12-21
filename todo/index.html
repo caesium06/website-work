@@ -1,0 +1,140 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b7a63"><link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<style>body{margin:0}[hidden]{display:none!important}:root{box-sizing:border-box;height:100%;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}</style>
+<title>Pocket to-do</title>
+<meta name="claude:search" content="A small to-do list for the phone. Add tasks, tick them off, delete with undo, and filter open or done tasks. Simple checklist app.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: header with count, filter tabs, list, add bar pinned at the bottom within thumb reach */
+:root{--bg:#f3f6f5;--card:#fff;--fg:#14221f;--mute:#5d6e69;--line:#d8e1de;--accent:#0b7a63;--on:#fff;--sys:system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1614;--card:#18221f;--fg:#e7efec;--mute:#93a5a0;--line:#2a3834;--accent:#4fd0b0;--on:#06231c;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1614;--card:#18221f;--fg:#e7efec;--mute:#93a5a0;--line:#2a3834;--accent:#4fd0b0;--on:#06231c;color-scheme:dark}
+html,body{height:100%}
+body{background:var(--bg);color:var(--fg);font:16px/1.4 var(--sys)}
+.app{height:100%;max-width:34rem;margin:0 auto;display:flex;flex-direction:column;box-sizing:border-box;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:16px 12px;gap:12px}
+h1{margin:0;font-size:1.75rem;letter-spacing:-.02em}
+#count,#note{color:var(--mute);font-size:.85rem;margin:0}
+nav{display:flex;gap:6px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-height:44px}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+nav button{border:1px solid var(--line);border-radius:22px;padding:0 16px}
+nav button[aria-pressed="true"]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+main{flex:1;overflow-y:auto;min-height:0}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;gap:4px;background:var(--card);border-bottom:1px solid var(--line)}
+li:first-child{border-radius:12px 12px 0 0}li:last-child{border-radius:0 0 12px 12px;border-bottom:0}li:only-child{border-radius:12px}
+.tick{flex:1;min-width:0;display:flex;align-items:center;gap:12px;text-align:left;padding:12px 4px 12px 14px}
+.box{flex:none;width:24px;height:24px;border-radius:50%;border:2px solid var(--mute);display:grid;place-items:center;font-size:14px;box-sizing:border-box}
+.text{overflow-wrap:anywhere;min-width:0}
+.done .box{background:var(--accent);border-color:var(--accent);color:var(--on)}
+.done .text{text-decoration:line-through;color:var(--mute)}
+.del{width:44px;flex:none;color:var(--mute);font-size:1.3rem}
+#empty{text-align:center;color:var(--mute);padding:40px 0}
+#clear{color:var(--mute);display:block;margin:8px auto 0;text-decoration:underline}
+#undo{display:flex;justify-content:space-between;align-items:center;background:var(--fg);color:var(--bg);border-radius:12px;padding:0 6px 0 14px}
+#undo button{font-weight:700;padding:0 12px}
+form{display:flex;gap:8px}
+input{flex:1;min-width:0;font:inherit;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg)}
+form button{background:var(--accent);color:var(--on);border-radius:12px;padding:0 20px;font-weight:600}
+</style>
+</head><body>
+<div class="app">
+  <header><h1>To-do</h1><p id="count">Loading your tasks…</p></header>
+  <nav aria-label="Filter">
+    <button data-f="all" aria-pressed="true">All</button>
+    <button data-f="open" aria-pressed="false">Open</button>
+    <button data-f="done" aria-pressed="false">Done</button>
+  </nav>
+  <main><ul id="list"></ul><p id="empty" hidden></p><button id="clear" hidden>Clear done tasks</button></main>
+  <div id="undo" hidden role="status"><span>Task deleted</span><button type="button">Undo</button></div>
+  <p id="note" hidden></p>
+  <form id="form"><input id="new" placeholder="Add a task" autocomplete="off" maxlength="500" enterkeyhint="done" aria-label="New task"><button>Add</button></form>
+</div>
+<script>
+(()=>{
+const $=id=>document.getElementById(id);
+const KEY='pocket-todo';
+let tasks=new Map(), filter='all', col=null, ready=false, removed=[], timer;
+const queue={};
+
+function note(msg){$('note').textContent=msg;$('note').hidden=!msg}
+function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify([...tasks]))}catch{note("This browser is blocking storage, so tasks will be lost when you close the page.")}}
+function write(id,data){
+  if(!col){saveLocal();return}
+  // one write at a time per task
+  queue[id]=(queue[id]||Promise.resolve()).then(()=>data?col.doc(id).set(data):col.doc(id).delete())
+    .catch(()=>note("That change didn't save. Check your connection and try again."));
+}
+function put(id,data){data?tasks.set(id,data):tasks.delete(id);render();if(ready)write(id,data)}
+
+function render(){
+  const all=[...tasks].sort((a,b)=>a[1].done-b[1].done||b[1].at-a[1].at);
+  const open=all.filter(([,t])=>!t.done).length, done=all.length-open;
+  $('count').textContent=!ready?'Loading your tasks…':all.length?`${open} to do, ${done} done`:'Nothing on the list';
+  const shown=all.filter(([,t])=>filter==='all'||(filter==='done')===t.done);
+  $('list').replaceChildren(...shown.map(([id,t])=>{
+    const li=document.createElement('li');li.className=t.done?'done':'';
+    li.innerHTML='<button class="tick" role="checkbox"><span class="box" aria-hidden="true"></span><span class="text"></span></button><button class="del" aria-label="Delete task">×</button>';
+    const [tick,del]=li.children;
+    tick.setAttribute('aria-checked',t.done);
+    tick.firstChild.textContent=t.done?'✓':'';
+    tick.lastChild.textContent=t.text;
+    tick.onclick=()=>put(id,{...t,done:!t.done});
+    del.onclick=()=>{remove([[id,t]])};
+    return li;
+  }));
+  $('empty').hidden=!ready||shown.length>0;
+  $('empty').textContent=filter==='done'?'No finished tasks yet.':filter==='open'&&all.length?'All done.':'Type a task below and tap Add.';
+  $('clear').hidden=!done||filter==='open';
+}
+function remove(items){
+  removed=items;items.forEach(([id])=>put(id,null));
+  $('undo').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('undo').hidden=true,5000);
+}
+$('undo').querySelector('button').onclick=()=>{removed.forEach(([id,t])=>put(id,t));removed=[];$('undo').hidden=true};
+$('clear').onclick=()=>remove([...tasks].filter(([,t])=>t.done));
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+  filter=b.dataset.f;
+  document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-pressed',x===b));
+  render();
+});
+$('form').onsubmit=e=>{
+  e.preventDefault();
+  const text=$('new').value.trim();if(!text)return;
+  if(filter==='done')document.querySelector('nav [data-f="all"]').click();
+  put(Date.now().toString(36)+Math.random().toString(36).slice(2,7),{text,done:false,at:Date.now()});
+  $('new').value='';$('new').focus();
+};
+
+function useLocal(){
+  if(ready)return;
+  const early=[...tasks];
+  try{tasks=new Map(JSON.parse(localStorage.getItem(KEY))||[])}catch{}
+  early.forEach(([id,t])=>tasks.set(id,t));
+  ready=true;if(early.length)saveLocal();
+  note('');render();
+}
+(async()=>{
+  try{
+    const db=await window.claude?.use('db'), user=await window.claude?.use('user');
+    const uid=db&&await user?.id();
+    if(!uid)return useLocal();
+    col=db.collection('data/users/'+uid);
+    const slow=setTimeout(()=>note("Can't reach your saved tasks yet. Still trying."),10000);
+    col.onSnapshot(s=>{
+      const early=ready?[]:[...tasks];
+      tasks=new Map(s.docs.map(d=>[d.id,d.data()]));
+      early.forEach(([id,t])=>tasks.set(id,t));
+      if(!ready){ready=true;early.forEach(([id,t])=>write(id,t))}
+      if(!s.metadata.fromCache){clearTimeout(slow);note('')}
+      render();
+    },()=>{clearTimeout(slow);note("Couldn't load your saved tasks. Reload the page to try again.")});
+  }catch{col=null;useLocal()}
+})();
+render();
+})();
+</script>
+
+<script>if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js");navigator.storage?.persist?.();</script></body></html>
